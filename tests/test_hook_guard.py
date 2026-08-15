@@ -278,3 +278,46 @@ def test_read_nudge_em_dash_survives_utf8(tmp_path):
     text = r.stdout.decode("utf-8")   # raises if not valid UTF-8
     payload = json.loads(text)
     assert "—" in payload["hookSpecificOutput"]["additionalContext"]  # em dash preserved
+
+
+# --------------------------------------------------------------------------- #
+# GRAPHIFY_HOOK_ENABLED: global kill switch silences all nudging and blocking
+# --------------------------------------------------------------------------- #
+def _invoke_with_env(kind, payload, tmp_path, monkeypatch, extra_env=None):
+    """Like _invoke but also accepts extra env vars."""
+    for k, v in (extra_env or {}).items():
+        monkeypatch.setenv(k, v)
+    return _invoke(kind, payload, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("disabled_val", ["0", "false", "no", "off", "False", "OFF"])
+def test_hook_enabled_false_silences_search_nudge(disabled_val, tmp_path, monkeypatch):
+    monkeypatch.setenv("GRAPHIFY_HOOK_ENABLED", disabled_val)
+    out = _invoke("search", {"tool_input": {"command": "grep x src/"}}, tmp_path, monkeypatch)
+    assert out.strip() == "", f"GRAPHIFY_HOOK_ENABLED={disabled_val!r} should silence search nudge"
+
+
+@pytest.mark.parametrize("disabled_val", ["0", "false", "no", "off"])
+def test_hook_enabled_false_silences_read_nudge(disabled_val, tmp_path, monkeypatch):
+    monkeypatch.setenv("GRAPHIFY_HOOK_ENABLED", disabled_val)
+    out = _invoke("read", {"tool_input": {"file_path": "src/app.py"}}, tmp_path, monkeypatch)
+    assert out.strip() == "", f"GRAPHIFY_HOOK_ENABLED={disabled_val!r} should silence read nudge"
+
+
+def test_hook_enabled_false_gemini_still_allows(tmp_path, monkeypatch):
+    """Gemini's BeforeTool MUST return a decision even when hooks are disabled."""
+    monkeypatch.setenv("GRAPHIFY_HOOK_ENABLED", "0")
+    out = _invoke("gemini", None, tmp_path, monkeypatch, graph=True)
+    payload = json.loads(out)
+    assert payload["decision"] == "allow"
+    assert "additionalContext" not in payload, "no nudge when GRAPHIFY_HOOK_ENABLED=0"
+
+
+@pytest.mark.parametrize("enabled_val", ["1", "true", "yes", "on", "", "anything"])
+def test_hook_enabled_truthy_or_unset_preserves_nudge(enabled_val, tmp_path, monkeypatch):
+    if enabled_val == "":
+        monkeypatch.delenv("GRAPHIFY_HOOK_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("GRAPHIFY_HOOK_ENABLED", enabled_val)
+    out = _invoke("search", {"tool_input": {"command": "grep x src/"}}, tmp_path, monkeypatch)
+    assert "graphify query" in out, f"GRAPHIFY_HOOK_ENABLED={enabled_val!r} should still nudge"

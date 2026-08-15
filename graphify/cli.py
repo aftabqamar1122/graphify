@@ -334,6 +334,19 @@ def _enforce_graph_size_cap_or_exit(gp: Path) -> None:
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(1)
+def _hook_guard_enabled() -> bool:
+    """Global kill switch for ALL hook nudging and blocking.
+
+    ``GRAPHIFY_HOOK_ENABLED=0`` (or ``false``/``no``/``off``) silences both
+    the soft nudge and the strict deny so the hook exits without printing
+    anything.  Gemini's BeforeTool hook still returns the required
+    ``{"decision": "allow"}`` but omits ``additionalContext``.  Unset or any
+    other value leaves hooks enabled (the default).
+    """
+    v = os.environ.get("GRAPHIFY_HOOK_ENABLED", "").strip().lower()
+    return v not in ("0", "false", "no", "off")
+
+
 def _hook_strict_enabled(flag: bool) -> bool:
     """Resolve strict mode: GRAPHIFY_HOOK_STRICT env overrides the baked-in flag
     (truthy forces on without a reinstall, falsy is the kill switch); unset defers
@@ -425,12 +438,15 @@ def _run_hook_guard(kind: str, strict: bool = False) -> None:
     # exists. Handled before the stdin read below (which the search/read guards need).
     if kind == "gemini":
         payload = {"decision": "allow"}
-        try:
-            if out_path("graph.json").is_file():
-                payload["additionalContext"] = _GEMINI_NUDGE_TEXT
-        except Exception:
-            pass
+        if _hook_guard_enabled():
+            try:
+                if out_path("graph.json").is_file():
+                    payload["additionalContext"] = _GEMINI_NUDGE_TEXT
+            except Exception:
+                pass
         sys.stdout.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+        return
+    if not _hook_guard_enabled():
         return
     try:
         d = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
